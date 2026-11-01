@@ -5,6 +5,9 @@ from Database.db import sb
 #Endpoint For Checks http://127.0.0.1:8000/docs
 app = FastAPI(title="Nested Crossword")
 
+@app.get("/")
+def root():
+    return {"message": "Nested Crossword API", "docs": "/docs"}
 
 @app.get("/health")
 def health():
