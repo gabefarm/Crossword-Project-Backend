@@ -1,9 +1,19 @@
+import os
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, HTTPException
 from Database.db import sb
+
 
 # Lets you view the database
 #Endpoint For Checks http://127.0.0.1:8000/docs
 app = FastAPI(title="Nested Crossword")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.get("/")
 def root():
