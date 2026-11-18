@@ -7,6 +7,10 @@ The API is built with FastAPI and Supabase, and exposes endpoints for:
 - word lookup (`/words/{text}`)
 - puzzle listing, loading, and answer checking (`/puzzles*`)
 
+## Production Base URL
+
+`https://crossword-project-backend-9q0w.onrender.com`
+
 ## Setup
 
 1. Create a virtual environment and install packages:
@@ -28,9 +32,9 @@ uvicorn main:app --reload
 
 ## API Docs
 
-- Swagger UI: http://127.0.0.1:8000/docs
-- ReDoc: http://127.0.0.1:8000/redoc
-- OpenAPI JSON: http://127.0.0.1:8000/openapi.json
+- Swagger UI: https://crossword-project-backend-9q0w.onrender.com/docs
+- ReDoc: https://crossword-project-backend-9q0w.onrender.com/redoc
+- OpenAPI JSON: https://crossword-project-backend-9q0w.onrender.com/openapi.json
 
 Yes — all current endpoints are included in docs automatically.
 
@@ -73,7 +77,7 @@ Returns one word by text (case-insensitive input), plus clues and sub-words.
 - `text` (string): target word text
 
 **Example request**
-- `GET /words/carpet`
+- `GET https://crossword-project-backend-9q0w.onrender.com/words/carpet`
 
 **Example response**
 
@@ -110,7 +114,7 @@ Returns playable puzzles (currently words with `hint_count > 0`) with simple pag
 - `offset` (int, default `0`, min `0`)
 
 **Example request**
-- `GET /puzzles?limit=20&offset=0`
+- `GET https://crossword-project-backend-9q0w.onrender.com/puzzles?limit=20&offset=0`
 
 **Example response**
 
@@ -141,7 +145,7 @@ Returns full puzzle payload by ID for frontend rendering.
 - `puzzle_id` (int): puzzle/word id
 
 **Example request**
-- `GET /puzzles/1`
+- `GET https://crossword-project-backend-9q0w.onrender.com/puzzles/1`
 
 **Example response**
 
@@ -178,6 +182,9 @@ Checks submitted answers for the root puzzle word and each sub-word.
 
 **Path params**
 - `puzzle_id` (int): puzzle/word id
+
+**Example request URL**
+- `POST https://crossword-project-backend-9q0w.onrender.com/puzzles/1/check`
 
 **Request body**
 
@@ -219,7 +226,11 @@ Checks submitted answers for the root puzzle word and each sub-word.
 Set a frontend env var to your API base URL:
 
 - local: `http://127.0.0.1:8000`
-- deployed: your public backend URL
+- deployed: `https://crossword-project-backend-9q0w.onrender.com`
+
+Frontend env example:
+
+`VITE_API_URL=https://crossword-project-backend-9q0w.onrender.com`
 
 Recommended request flow:
 1. `GET /puzzles` to list available puzzles
