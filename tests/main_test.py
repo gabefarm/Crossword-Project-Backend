@@ -24,6 +24,7 @@ def fake_tables(db, **rows_by_table):
         query.select.return_value = query
         query.eq.return_value = query
         query.order.return_value = query
+        query.range.return_value = query
         query.execute.return_value.data = rows_by_table.get(name, [])
         queries[name] = query
         return query
@@ -32,7 +33,8 @@ def fake_tables(db, **rows_by_table):
     return queries
 
 
-# basic endpoints 
+# basic endpoints
+
 
 def test_root():
     r = client.get("/")
@@ -47,6 +49,7 @@ def test_health():
 
 
 # /words/{text}
+
 
 def test_word_not_found(db):
     fake_tables(db, word=[])
@@ -81,7 +84,8 @@ def test_word_lookup_uses_uppercase(db):
     queries["word"].eq.assert_called_with("text", "CARPET")
 
 
-# CORS 
+# CORS
+
 
 def test_cors_allows_frontend_origin():
     r = client.options(
@@ -103,3 +107,77 @@ def test_cors_blocks_unknown_origin():
         },
     )
     assert "access-control-allow-origin" not in r.headers
+
+
+# /puzzles
+
+
+def test_list_puzzles_returns_playable_only(db):
+    # Only puzzles with at least one hint should be listed.
+    fake_tables(
+        db,
+        word=[
+            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1},
+            {"id": 2, "text": "XYZ", "length": 3, "hint_count": 0, "commonness": 3},
+        ],
+    )
+
+    r = client.get("/puzzles")
+    assert r.status_code == 200
+    body = r.json()
+
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == 1
+    assert body["items"][0]["title"] == "CARPET"
+
+
+def test_get_puzzle_by_id(db):
+    # Pull a single puzzle payload and make sure key fields are present.
+    fake_tables(
+        db,
+        word=[
+            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1}
+        ],
+        clue=[{"clue_text": "A floor covering", "tier": 1}],
+        sub_word=[{"sub_word_id": 2, "start_offset": 0, "end_offset": 3}],
+    )
+
+    r = client.get("/puzzles/1")
+    assert r.status_code == 200
+    body = r.json()
+
+    assert body["puzzle_id"] == 1
+    assert body["title"] == "CARPET"
+    assert body["sub_words"][0]["number"] == 1
+    assert body["sub_words"][0]["answer_length"] == 3
+
+
+def test_check_puzzle_answers(db):
+    # A fully correct submission should come back solved.
+    fake_tables(
+        db,
+        word=[
+            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1}
+        ],
+        clue=[{"clue_text": "A floor covering", "tier": 1}],
+        sub_word=[
+            {"sub_word_id": 2, "start_offset": 0, "end_offset": 3},
+            {"sub_word_id": 3, "start_offset": 3, "end_offset": 6},
+        ],
+    )
+
+    r = client.post(
+        "/puzzles/1/check",
+        json={
+            "guess": "carpet",
+            "sub_guesses": [
+                {"sub_word_id": 2, "guess": "car"},
+                {"sub_word_id": 3, "guess": "pet"},
+            ],
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["root"]["correct"] is True
+    assert all(s["correct"] for s in body["sub_words"])
+    assert body["solved"] is True
