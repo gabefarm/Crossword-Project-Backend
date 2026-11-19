@@ -20,12 +20,36 @@ def fake_tables(db, **rows_by_table):
     queries = {}
 
     def table(name):
+        conditions = []
+        order_key = None
+
         query = MagicMock()
         query.select.return_value = query
-        query.eq.return_value = query
-        query.order.return_value = query
+
+        def eq(field, value):
+            conditions.append((field, value))
+            return query
+
+        def order(field):
+            nonlocal order_key
+            order_key = field
+            return query
+
+        def execute():
+            rows = [dict(r) for r in rows_by_table.get(name, [])]
+            for field, value in conditions:
+                rows = [r for r in rows if r.get(field) == value]
+            if order_key is not None:
+                rows.sort(key=lambda r: r.get(order_key))
+
+            result = MagicMock()
+            result.data = rows
+            return result
+
+        query.eq.side_effect = eq
+        query.order.side_effect = order
         query.range.return_value = query
-        query.execute.return_value.data = rows_by_table.get(name, [])
+        query.execute.side_effect = execute
         queries[name] = query
         return query
 
@@ -61,10 +85,10 @@ def test_word_found_with_clues_and_sub_words(db):
     fake_tables(
         db,
         word=[{"id": 1, "text": "CARPET", "length": 6}],
-        clue=[{"clue_text": "A floor covering", "tier": 1}],
+        clue=[{"word_id": 1, "clue_text": "A floor covering", "tier": 1}],
         sub_word=[
-            {"sub_word_id": 2, "start_offset": 0, "end_offset": 3},
-            {"sub_word_id": 3, "start_offset": 3, "end_offset": 6},
+            {"parent_word_id": 1, "sub_word_id": 2, "start_offset": 0, "end_offset": 3},
+            {"parent_word_id": 1, "sub_word_id": 3, "start_offset": 3, "end_offset": 6},
         ],
     )
     r = client.get("/words/carpet")
@@ -112,13 +136,27 @@ def test_cors_blocks_unknown_origin():
 # /puzzles
 
 
-def test_list_puzzles_returns_playable_only(db):
-    # Only puzzles with at least one hint should be listed.
+def test_list_puzzles_reads_puzzle_table(db):
+    # Puzzles list should come from puzzle rows, not word rows.
     fake_tables(
         db,
-        word=[
-            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1},
-            {"id": 2, "text": "XYZ", "length": 3, "hint_count": 0, "commonness": 3},
+        puzzle=[
+            {
+                "id": 16,
+                "title": "Puzzle 16",
+                "difficulty": "Easy",
+                "height": 8,
+                "width": 8,
+                "grid_size": 64,
+            },
+            {
+                "id": 17,
+                "title": "Puzzle 17",
+                "difficulty": "Hard",
+                "height": 15,
+                "width": 15,
+                "grid_size": 225,
+            },
         ],
     )
 
@@ -126,90 +164,238 @@ def test_list_puzzles_returns_playable_only(db):
     assert r.status_code == 200
     body = r.json()
 
+    assert body["total"] == 2
+    assert body["items"][0]["id"] == 16
+    assert body["items"][0]["difficulty"] == "Easy"
+
+
+def test_list_puzzles_filters_by_difficulty(db):
+    fake_tables(
+        db,
+        puzzle=[
+            {
+                "id": 1,
+                "title": "Easy One",
+                "difficulty": "Easy",
+                "height": 8,
+                "width": 8,
+                "grid_size": 64,
+            },
+            {
+                "id": 2,
+                "title": "Medium One",
+                "difficulty": "Medium",
+                "height": 11,
+                "width": 11,
+                "grid_size": 121,
+            },
+            {
+                "id": 3,
+                "title": "Hard One",
+                "difficulty": "Hard",
+                "height": 15,
+                "width": 15,
+                "grid_size": 225,
+            },
+        ],
+    )
+
+    r = client.get("/puzzles?difficulty=hard")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["difficulty"] == "Hard"
     assert body["total"] == 1
-    assert body["items"][0]["id"] == 1
-    assert body["items"][0]["title"] == "CARPET"
+    assert body["items"][0]["id"] == 3
+
+
+def test_list_puzzles_by_difficulty_endpoint(db):
+    fake_tables(
+        db,
+        puzzle=[
+            {
+                "id": 1,
+                "title": "Easy One",
+                "difficulty": "Easy",
+                "height": 8,
+                "width": 8,
+                "grid_size": 64,
+            },
+            {
+                "id": 2,
+                "title": "Medium One",
+                "difficulty": "Medium",
+                "height": 11,
+                "width": 11,
+                "grid_size": 121,
+            },
+            {
+                "id": 3,
+                "title": "Hard One",
+                "difficulty": "Hard",
+                "height": 15,
+                "width": 15,
+                "grid_size": 225,
+            },
+        ],
+    )
+
+    r = client.get("/puzzles/difficulty/medium")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["difficulty"] == "Medium"
+    assert body["total"] == 1
+    assert body["items"][0]["title"] == "Medium One"
 
 
 def test_get_puzzle_by_id(db):
-    # Pull a single puzzle payload and make sure key fields are present.
+    # Puzzle payload should be assembled from puzzle + puzzle_answer + word tables.
     fake_tables(
         db,
-        word=[
-            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1}
+        puzzle=[
+            {
+                "id": 42,
+                "title": "Nested #42",
+                "difficulty": "Easy",
+                "height": 8,
+                "width": 8,
+                "grid_size": 64,
+                "solve_progress": 0,
+                "solve_total": 6,
+                "hints_used": 0,
+                "created_at": "2026-11-19T00:00:00Z",
+            }
         ],
-        clue=[{"clue_text": "A floor covering", "tier": 1}],
-        sub_word=[{"sub_word_id": 2, "start_offset": 0, "end_offset": 3}],
+        puzzle_answer=[
+            {
+                "id": 500,
+                "puzzle_id": 42,
+                "word_id": 1,
+                "row": 0,
+                "col": 0,
+                "direction": 0,
+            }
+        ],
+        word=[
+            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1},
+            {"id": 2, "text": "CAR", "length": 3},
+        ],
+        clue=[{"word_id": 1, "clue_text": "A floor covering", "tier": 1}],
+        sub_word=[
+            {"parent_word_id": 1, "sub_word_id": 2, "start_offset": 0, "end_offset": 3}
+        ],
     )
 
-    r = client.get("/puzzles/1")
+    r = client.get("/puzzles/42")
     assert r.status_code == 200
     body = r.json()
 
-    assert body["puzzle_id"] == 1
-    assert body["title"] == "CARPET"
-    assert body["sub_words"][0]["number"] == 1
-    assert body["sub_words"][0]["answer_length"] == 3
+    assert body["puzzle_id"] == 42
+    assert body["title"] == "Nested #42"
+    assert body["difficulty"] == "Easy"
+    assert body["answers"][0]["answer_id"] == 500
+    assert body["answers"][0]["number"] == 1
+    assert body["answers"][0]["hints"][0]["answer_length"] == 3
 
 
 def test_check_puzzle_answers(db):
-    # A fully correct submission should come back solved.
+    # A fully correct placed-answer submission should come back solved.
     fake_tables(
         db,
+        puzzle=[
+            {
+                "id": 9,
+                "title": "P9",
+                "difficulty": "Hard",
+                "height": 15,
+                "width": 15,
+                "grid_size": 225,
+            }
+        ],
+        puzzle_answer=[
+            {
+                "id": 100,
+                "puzzle_id": 9,
+                "word_id": 1,
+                "row": 0,
+                "col": 0,
+                "direction": 0,
+            },
+            {
+                "id": 101,
+                "puzzle_id": 9,
+                "word_id": 3,
+                "row": 1,
+                "col": 0,
+                "direction": 1,
+            },
+        ],
         word=[
-            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1}
+            {"id": 1, "text": "CARPET", "length": 6},
+            {"id": 3, "text": "PET", "length": 3},
         ],
-        clue=[{"clue_text": "A floor covering", "tier": 1}],
-        sub_word=[
-            {"sub_word_id": 2, "start_offset": 0, "end_offset": 3},
-            {"sub_word_id": 3, "start_offset": 3, "end_offset": 6},
-        ],
+        clue=[{"word_id": 1, "clue_text": "A floor covering", "tier": 1}],
+        sub_word=[],
     )
 
     r = client.post(
-        "/puzzles/1/check",
+        "/puzzles/9/check",
         json={
-            "guess": "carpet",
-            "sub_guesses": [
-                {"sub_word_id": 2, "guess": "car"},
-                {"sub_word_id": 3, "guess": "pet"},
+            "answers": [
+                {"answer_id": 100, "guess": "carpet"},
+                {"answer_id": 101, "guess": "pet"},
             ],
         },
     )
     assert r.status_code == 200
     body = r.json()
-    assert body["root"]["correct"] is True
-    assert all(s["correct"] for s in body["sub_words"])
+    assert body["expected"] == 2
+    assert body["submitted"] == 2
+    assert all(s["correct"] for s in body["answers"])
     assert body["solved"] is True
 
 
 def test_get_full_puzzle_tree(db):
-    # Full endpoint should return nested child nodes in one response.
+    # Full endpoint should return full puzzle payload using puzzle tables.
     fake_tables(
         db,
+        puzzle=[
+            {
+                "id": 7,
+                "title": "P7",
+                "difficulty": "Medium",
+                "height": 11,
+                "width": 11,
+                "grid_size": 121,
+            }
+        ],
+        puzzle_answer=[
+            {
+                "id": 900,
+                "puzzle_id": 7,
+                "word_id": 1,
+                "row": 0,
+                "col": 0,
+                "direction": 0,
+            }
+        ],
         word=[
             {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1},
             {"id": 2, "text": "CAR", "length": 3, "hint_count": 0, "commonness": 1},
-            {"id": 3, "text": "PET", "length": 3, "hint_count": 0, "commonness": 1},
         ],
         clue=[
             {"word_id": 1, "clue_text": "A floor covering", "tier": 1},
             {"word_id": 2, "clue_text": "Vehicle", "tier": 1},
-            {"word_id": 3, "clue_text": "Animal companion", "tier": 1},
         ],
         sub_word=[
-            {"parent_word_id": 1, "sub_word_id": 2, "start_offset": 0, "end_offset": 3},
-            {"parent_word_id": 1, "sub_word_id": 3, "start_offset": 3, "end_offset": 6},
+            {"parent_word_id": 1, "sub_word_id": 2, "start_offset": 0, "end_offset": 3}
         ],
     )
 
-    r = client.get("/puzzles/1/full")
+    r = client.get("/puzzles/7/full")
     assert r.status_code == 200
     body = r.json()
 
-    assert body["puzzle_id"] == 1
-    root = body["root"]
-    assert root["text"] == "CARPET"
-    assert len(root["sub_words"]) == 2
-    assert root["sub_words"][0]["child"]["text"] == "CAR"
-    assert root["sub_words"][1]["child"]["text"] == "PET"
+    assert body["puzzle_id"] == 7
+    assert body["title"] == "P7"
+    assert len(body["answers"]) == 1
+    assert body["answers"][0]["hints"][0]["sub_word_id"] == 2

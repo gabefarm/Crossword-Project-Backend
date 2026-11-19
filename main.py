@@ -14,121 +14,188 @@ app = FastAPI(
 
 
 class SubGuess(BaseModel):
-    # One guessed nested word from the client.
-    sub_word_id: int
+    # One guessed placed answer from the client.
+    answer_id: int
     guess: str
 
 
 class PuzzleCheckRequest(BaseModel):
-    # Root guess plus optional guesses for each sub-word.
-    guess: str | None = None
-    sub_guesses: list[SubGuess] = Field(default_factory=list)
+    # List of guesses keyed by puzzle_answer id.
+    answers: list[SubGuess] = Field(default_factory=list)
+
+
+DIFFICULTY_MAP = {"easy": "Easy", "medium": "Medium", "hard": "Hard"}
+DIR_MAP = {0: "across", 1: "down"}
 
 
 def _normalize_guess(text: str | None) -> str:
     return (text or "").strip().upper()
 
 
-def _fetch_word_row(*, text: str | None = None, puzzle_id: int | None = None):
+def _parse_difficulty(value: str) -> str:
+    raw = value.strip().lower()
+    if raw not in DIFFICULTY_MAP:
+        raise HTTPException(400, "difficulty must be easy, medium, or hard")
+    return DIFFICULTY_MAP[raw]
+
+
+def _fetch_word_row(*, text: str | None = None, word_id: int | None = None):
     query = sb.table("word").select("*")
     if text is not None:
         query = query.eq("text", text.upper())
-    if puzzle_id is not None:
-        query = query.eq("id", puzzle_id)
+    if word_id is not None:
+        query = query.eq("id", word_id)
     rows = query.execute().data
     if not rows:
         return None
     return rows[0]
 
 
-def _build_word_payload(w: dict):
-    clues = (
-        sb.table("clue").select("clue_text,tier").eq("word_id", w["id"]).execute().data
-    )
-    subs = (
-        sb.table("sub_word")
-        .select("sub_word_id,start_offset,end_offset")
-        .eq("parent_word_id", w["id"])
-        .order("start_offset")
+def _fetch_first_clue(word_id: int):
+    rows = (
+        sb.table("clue")
+        .select("clue_text,tier")
+        .eq("word_id", word_id)
+        .order("id")
         .execute()
         .data
     )
-    for idx, s in enumerate(subs, start=1):
-        s["text"] = w["text"][s["start_offset"] : s["end_offset"]]
-        s["number"] = idx
-        s["answer_length"] = s["end_offset"] - s["start_offset"]
-    return {**w, "clues": clues, "sub_words": subs}
+    if not rows:
+        return None
+    return rows[0]
 
 
-def _build_full_puzzle_tree(puzzle_id: int):
-    words = (
-        sb.table("word").select("id,text,length,commonness,hint_count").execute().data
+def _list_puzzle_rows(*, difficulty: str | None = None):
+    rows = (
+        sb.table("puzzle")
+        .select(
+            "id,title,difficulty,height,width,grid_size,solve_progress,solve_total,hints_used,created_at"
+        )
+        .order("id")
+        .execute()
+        .data
     )
-    if not words:
+    if difficulty:
+        rows = [r for r in rows if r.get("difficulty") == difficulty]
+    return rows
+
+
+def _fetch_puzzle_row(puzzle_id: int):
+    rows = sb.table("puzzle").select("*").eq("id", puzzle_id).execute().data
+    if not rows:
+        return None
+    return rows[0]
+
+
+def _build_puzzle_payload(puzzle_id: int):
+    puzzle = _fetch_puzzle_row(puzzle_id)
+    if not puzzle:
         return None
 
-    by_id = {w["id"]: w for w in words}
-    if puzzle_id not in by_id:
-        return None
-
-    clue_rows = sb.table("clue").select("word_id,clue_text,tier").execute().data
-    sub_rows = (
-        sb.table("sub_word")
-        .select("parent_word_id,sub_word_id,start_offset,end_offset")
-        .order("start_offset")
+    answers = (
+        sb.table("puzzle_answer")
+        .select("id,puzzle_id,word_id,row,col,direction")
+        .eq("puzzle_id", puzzle_id)
         .execute()
         .data
     )
 
-    clues_by_word: dict[int, list[dict]] = {}
-    for c in clue_rows:
-        clues_by_word.setdefault(c["word_id"], []).append(
-            {"clue_text": c["clue_text"], "tier": c["tier"]}
+    numbering: dict[tuple[int, int], int] = {}
+    next_number = 1
+    sorted_answers = sorted(
+        answers, key=lambda a: (a["row"], a["col"], a["direction"], a["id"])
+    )
+    for a in sorted_answers:
+        key = (a["row"], a["col"])
+        if key not in numbering:
+            numbering[key] = next_number
+            next_number += 1
+
+    word_cache: dict[int, dict | None] = {}
+
+    def get_word(word_id: int):
+        if word_id not in word_cache:
+            word_cache[word_id] = _fetch_word_row(word_id=word_id)
+        return word_cache[word_id]
+
+    entries = []
+    for a in sorted_answers:
+        w = get_word(a["word_id"])
+        if not w:
+            continue
+
+        clue = _fetch_first_clue(w["id"])
+        sub_defs = (
+            sb.table("sub_word")
+            .select("sub_word_id,start_offset,end_offset")
+            .eq("parent_word_id", w["id"])
+            .order("start_offset")
+            .execute()
+            .data
         )
 
-    subs_by_parent: dict[int, list[dict]] = {}
-    for s in sub_rows:
-        subs_by_parent.setdefault(s["parent_word_id"], []).append(s)
-
-    def build_node(word_id: int, path: set[int]):
-        w = by_id[word_id]
-        sub_defs = subs_by_parent.get(word_id, [])
-        sub_words = []
+        hints = []
         for idx, s in enumerate(sub_defs, start=1):
-            child_id = s["sub_word_id"]
-            start, end = s["start_offset"], s["end_offset"]
-            text = w["text"][start:end]
+            hint_word = get_word(s["sub_word_id"])
+            hint_clue = _fetch_first_clue(s["sub_word_id"])
 
-            if child_id in by_id and child_id not in path:
-                child = build_node(child_id, path | {word_id})
+            if a["direction"] == 0:
+                hint_row = a["row"]
+                hint_col = a["col"] + s["start_offset"]
             else:
-                child = None
+                hint_row = a["row"] + s["start_offset"]
+                hint_col = a["col"]
 
-            sub_words.append(
+            hints.append(
                 {
                     "number": idx,
-                    "sub_word_id": child_id,
-                    "text": text,
-                    "start_offset": start,
-                    "end_offset": end,
-                    "answer_length": end - start,
-                    "child": child,
+                    "sub_word_id": s["sub_word_id"],
+                    "start_offset": s["start_offset"],
+                    "end_offset": s["end_offset"],
+                    "answer_length": s["end_offset"] - s["start_offset"],
+                    "row": hint_row,
+                    "col": hint_col,
+                    "direction": DIR_MAP.get(a["direction"], "across"),
+                    "clue": hint_clue,
+                    "word": {
+                        "id": hint_word["id"],
+                        "length": hint_word["length"],
+                    }
+                    if hint_word
+                    else None,
                 }
             )
 
-        return {
-            "id": w["id"],
-            "text": w["text"],
-            "answer_length": w["length"],
-            "metadata": {
-                "commonness": w.get("commonness"),
-                "hint_count": w.get("hint_count", 0),
-            },
-            "clues": clues_by_word.get(word_id, []),
-            "sub_words": sub_words,
-        }
+        entries.append(
+            {
+                "answer_id": a["id"],
+                "word_id": w["id"],
+                "number": numbering[(a["row"], a["col"])],
+                "row": a["row"],
+                "col": a["col"],
+                "direction": DIR_MAP.get(a["direction"], "across"),
+                "answer_length": w["length"],
+                "clue": clue,
+                "hints": hints,
+            }
+        )
 
-    return build_node(puzzle_id, set())
+    return {
+        "puzzle_id": puzzle["id"],
+        "title": puzzle.get("title"),
+        "difficulty": puzzle.get("difficulty"),
+        "height": puzzle.get("height"),
+        "width": puzzle.get("width"),
+        "grid_size": puzzle.get("grid_size"),
+        "created_at": puzzle.get("created_at"),
+        "progress": {
+            "solve_progress": puzzle.get("solve_progress"),
+            "solve_total": puzzle.get("solve_total"),
+            "hints_used": puzzle.get("hints_used"),
+        },
+        "answer_count": len(entries),
+        "answers": entries,
+    }
 
 
 app.add_middleware(
@@ -164,7 +231,22 @@ def get_word(text: str):
     w = _fetch_word_row(text=text)
     if not w:
         raise HTTPException(404, "word not found")
-    return _build_word_payload(w)
+    clues = (
+        sb.table("clue").select("clue_text,tier").eq("word_id", w["id"]).execute().data
+    )
+    subs = (
+        sb.table("sub_word")
+        .select("sub_word_id,start_offset,end_offset")
+        .eq("parent_word_id", w["id"])
+        .order("start_offset")
+        .execute()
+        .data
+    )
+    for idx, s in enumerate(subs, start=1):
+        s["text"] = w["text"][s["start_offset"] : s["end_offset"]]
+        s["number"] = idx
+        s["answer_length"] = s["end_offset"] - s["start_offset"]
+    return {**w, "clues": clues, "sub_words": subs}
 
 
 @app.get(
@@ -174,30 +256,61 @@ def get_word(text: str):
     tags=["Puzzles"],
 )
 def list_puzzles(
-    limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    difficulty: str | None = Query(default=None),
 ):
-    # Return a paged list of playable puzzles (words that have hints).
-    rows = (
-        sb.table("word")
-        .select("id,text,length,hint_count,commonness")
-        .order("id")
-        .execute()
-        .data
-    )
-    playable = [r for r in rows if (r.get("hint_count") or 0) > 0]
-    total = len(playable)
-    page = playable[offset : offset + limit]
+    # Return a paged list of puzzle rows.
+    parsed = _parse_difficulty(difficulty) if difficulty else None
+    rows = _list_puzzle_rows(difficulty=parsed)
     items = [
         {
             "id": r["id"],
-            "title": r["text"],
-            "answer_length": r["length"],
-            "hint_count": r.get("hint_count", 0),
-            "commonness": r.get("commonness"),
+            "title": r.get("title"),
+            "difficulty": r.get("difficulty"),
+            "height": r.get("height"),
+            "width": r.get("width"),
+            "grid_size": r.get("grid_size"),
         }
-        for r in page
+        for r in rows
     ]
-    return {"items": items, "total": total, "limit": limit, "offset": offset}
+    total = len(items)
+    page = items[offset : offset + limit]
+    return {
+        "items": page,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "difficulty": parsed,
+    }
+
+
+@app.get(
+    "/puzzles/difficulty/{difficulty}",
+    summary="Get all puzzles by difficulty",
+    description="Returns all playable puzzles for one difficulty bucket.",
+    tags=["Puzzles"],
+)
+def list_puzzles_by_difficulty(difficulty: str):
+    # Return all puzzles for easy/medium/hard selection screens.
+    parsed = _parse_difficulty(difficulty)
+    rows = _list_puzzle_rows(difficulty=parsed)
+    items = [
+        {
+            "id": r["id"],
+            "title": r.get("title"),
+            "difficulty": r.get("difficulty"),
+            "height": r.get("height"),
+            "width": r.get("width"),
+            "grid_size": r.get("grid_size"),
+        }
+        for r in rows
+    ]
+    return {
+        "difficulty": parsed,
+        "total": len(items),
+        "items": items,
+    }
 
 
 @app.get(
@@ -207,23 +320,11 @@ def list_puzzles(
     tags=["Puzzles"],
 )
 def get_puzzle(puzzle_id: int):
-    # Return one puzzle payload by id for rendering in the frontend.
-    w = _fetch_word_row(puzzle_id=puzzle_id)
-    if not w:
+    # Return one full puzzle payload by puzzle id.
+    payload = _build_puzzle_payload(puzzle_id)
+    if not payload:
         raise HTTPException(404, "puzzle not found")
-
-    payload = _build_word_payload(w)
-    return {
-        "puzzle_id": payload["id"],
-        "title": payload["text"],
-        "answer_length": payload["length"],
-        "metadata": {
-            "commonness": payload.get("commonness"),
-            "hint_count": payload.get("hint_count", 0),
-        },
-        "clues": payload["clues"],
-        "sub_words": payload["sub_words"],
-    }
+    return payload
 
 
 @app.get(
@@ -233,11 +334,11 @@ def get_puzzle(puzzle_id: int):
     tags=["Puzzles"],
 )
 def get_full_puzzle(puzzle_id: int):
-    # Return entire nested puzzle tree so frontend can render in one request.
-    tree = _build_full_puzzle_tree(puzzle_id)
-    if not tree:
+    # Return same full puzzle payload from puzzle + puzzle_answer tables.
+    payload = _build_puzzle_payload(puzzle_id)
+    if not payload:
         raise HTTPException(404, "puzzle not found")
-    return {"puzzle_id": puzzle_id, "root": tree}
+    return payload
 
 
 @app.post(
@@ -247,43 +348,45 @@ def get_full_puzzle(puzzle_id: int):
     tags=["Puzzles"],
 )
 def check_puzzle(puzzle_id: int, body: PuzzleCheckRequest):
-    # Check submitted guesses and report correctness for solve flow.
-    w = _fetch_word_row(puzzle_id=puzzle_id)
-    if not w:
+    # Check submitted placed answers against puzzle_answer rows.
+    payload = _build_puzzle_payload(puzzle_id)
+    if not payload:
         raise HTTPException(404, "puzzle not found")
 
-    payload = _build_word_payload(w)
-    expected_root = payload["text"]
-    root_guess = _normalize_guess(body.guess)
-    root_correct = None if body.guess is None else (root_guess == expected_root)
+    answer_rows = (
+        sb.table("puzzle_answer")
+        .select("id,word_id")
+        .eq("puzzle_id", puzzle_id)
+        .execute()
+        .data
+    )
+    expected: dict[int, str] = {}
+    for a in answer_rows:
+        w = _fetch_word_row(word_id=a["word_id"])
+        if w:
+            expected[a["id"]] = w["text"]
 
-    guess_map = {g.sub_word_id: _normalize_guess(g.guess) for g in body.sub_guesses}
+    guess_map = {g.answer_id: _normalize_guess(g.guess) for g in body.answers}
     checks = []
-    all_sub_correct = True
-    for s in payload["sub_words"]:
-        expected = s["text"]
-        provided = guess_map.get(s["sub_word_id"])
-        correct = provided == expected if provided is not None else False
-        all_sub_correct = all_sub_correct and correct
+    all_correct = True
+    for answer_id, answer_text in expected.items():
+        provided = guess_map.get(answer_id)
+        correct = provided == answer_text if provided is not None else False
+        all_correct = all_correct and correct
         checks.append(
             {
-                "number": s["number"],
-                "sub_word_id": s["sub_word_id"],
-                "start_offset": s["start_offset"],
-                "end_offset": s["end_offset"],
-                "expected_length": s["answer_length"],
+                "answer_id": answer_id,
+                "expected_length": len(answer_text),
                 "correct": correct,
             }
         )
 
-    solved = (root_correct is True) and all_sub_correct
+    solved = bool(expected) and all_correct
 
     return {
         "puzzle_id": puzzle_id,
-        "root": {
-            "expected_length": len(expected_root),
-            "correct": root_correct,
-        },
-        "sub_words": checks,
+        "answers": checks,
+        "submitted": len(body.answers),
+        "expected": len(expected),
         "solved": solved,
     }
