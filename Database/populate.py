@@ -8,6 +8,9 @@ MIN_FREQ = 1.0          #Raises frequency for more common words
 MIN_SUB = 3             # shortest subword allowed
 ALPHA = "abcdefghijklmnopqrstuvwxyz"
 INFLECTIONS = {"S", "ES", "ED", "ING", "ER", "LY"}   #Skip singular/plural and other  inflections
+# Suffix/prefix fragments and abbreviations that Datamuse lists as words but make poor hints
+BAD_SUBWORDS = {"ING", "EST", "ERS", "ESS", "ION", "IES", "TED", "ISH", "ISM",
+                "IST", "ITY", "OUS", "ERY"}
 CACHE = Path(".cache"); CACHE.mkdir(exist_ok=True)
 WORDS = Path("words.json")
 
@@ -109,6 +112,8 @@ def pick_subwords(w, candidates, freq):
         for j in range(i + MIN_SUB, n + 1):
             s, length = w[i:j], j - i
             if s == w or s not in candidates:
+                continue
+            if s in BAD_SUBWORDS:                                # junk fragment
                 continue
             if n <= 5 and length != 3:                           # short words: one 3-letter subword
                 continue
