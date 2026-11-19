@@ -60,6 +60,77 @@ def _build_word_payload(w: dict):
     return {**w, "clues": clues, "sub_words": subs}
 
 
+def _build_full_puzzle_tree(puzzle_id: int):
+    words = (
+        sb.table("word").select("id,text,length,commonness,hint_count").execute().data
+    )
+    if not words:
+        return None
+
+    by_id = {w["id"]: w for w in words}
+    if puzzle_id not in by_id:
+        return None
+
+    clue_rows = sb.table("clue").select("word_id,clue_text,tier").execute().data
+    sub_rows = (
+        sb.table("sub_word")
+        .select("parent_word_id,sub_word_id,start_offset,end_offset")
+        .order("start_offset")
+        .execute()
+        .data
+    )
+
+    clues_by_word: dict[int, list[dict]] = {}
+    for c in clue_rows:
+        clues_by_word.setdefault(c["word_id"], []).append(
+            {"clue_text": c["clue_text"], "tier": c["tier"]}
+        )
+
+    subs_by_parent: dict[int, list[dict]] = {}
+    for s in sub_rows:
+        subs_by_parent.setdefault(s["parent_word_id"], []).append(s)
+
+    def build_node(word_id: int, path: set[int]):
+        w = by_id[word_id]
+        sub_defs = subs_by_parent.get(word_id, [])
+        sub_words = []
+        for idx, s in enumerate(sub_defs, start=1):
+            child_id = s["sub_word_id"]
+            start, end = s["start_offset"], s["end_offset"]
+            text = w["text"][start:end]
+
+            if child_id in by_id and child_id not in path:
+                child = build_node(child_id, path | {word_id})
+            else:
+                child = None
+
+            sub_words.append(
+                {
+                    "number": idx,
+                    "sub_word_id": child_id,
+                    "text": text,
+                    "start_offset": start,
+                    "end_offset": end,
+                    "answer_length": end - start,
+                    "child": child,
+                }
+            )
+
+        return {
+            "id": w["id"],
+            "text": w["text"],
+            "answer_length": w["length"],
+            "metadata": {
+                "commonness": w.get("commonness"),
+                "hint_count": w.get("hint_count", 0),
+            },
+            "clues": clues_by_word.get(word_id, []),
+            "sub_words": sub_words,
+        }
+
+    return build_node(puzzle_id, set())
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv(
@@ -153,6 +224,20 @@ def get_puzzle(puzzle_id: int):
         "clues": payload["clues"],
         "sub_words": payload["sub_words"],
     }
+
+
+@app.get(
+    "/puzzles/{puzzle_id}/full",
+    summary="Get full nested puzzle tree",
+    description="Returns full recursive puzzle structure in one response.",
+    tags=["Puzzles"],
+)
+def get_full_puzzle(puzzle_id: int):
+    # Return entire nested puzzle tree so frontend can render in one request.
+    tree = _build_full_puzzle_tree(puzzle_id)
+    if not tree:
+        raise HTTPException(404, "puzzle not found")
+    return {"puzzle_id": puzzle_id, "root": tree}
 
 
 @app.post(

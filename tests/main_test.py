@@ -181,3 +181,35 @@ def test_check_puzzle_answers(db):
     assert body["root"]["correct"] is True
     assert all(s["correct"] for s in body["sub_words"])
     assert body["solved"] is True
+
+
+def test_get_full_puzzle_tree(db):
+    # Full endpoint should return nested child nodes in one response.
+    fake_tables(
+        db,
+        word=[
+            {"id": 1, "text": "CARPET", "length": 6, "hint_count": 2, "commonness": 1},
+            {"id": 2, "text": "CAR", "length": 3, "hint_count": 0, "commonness": 1},
+            {"id": 3, "text": "PET", "length": 3, "hint_count": 0, "commonness": 1},
+        ],
+        clue=[
+            {"word_id": 1, "clue_text": "A floor covering", "tier": 1},
+            {"word_id": 2, "clue_text": "Vehicle", "tier": 1},
+            {"word_id": 3, "clue_text": "Animal companion", "tier": 1},
+        ],
+        sub_word=[
+            {"parent_word_id": 1, "sub_word_id": 2, "start_offset": 0, "end_offset": 3},
+            {"parent_word_id": 1, "sub_word_id": 3, "start_offset": 3, "end_offset": 6},
+        ],
+    )
+
+    r = client.get("/puzzles/1/full")
+    assert r.status_code == 200
+    body = r.json()
+
+    assert body["puzzle_id"] == 1
+    root = body["root"]
+    assert root["text"] == "CARPET"
+    assert len(root["sub_words"]) == 2
+    assert root["sub_words"][0]["child"]["text"] == "CAR"
+    assert root["sub_words"][1]["child"]["text"] == "PET"

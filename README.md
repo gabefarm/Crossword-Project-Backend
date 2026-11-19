@@ -139,8 +139,7 @@ Returns playable puzzles (currently words with `hint_count > 0`) with simple pag
 
 ### 5) `GET /puzzles/{puzzle_id}`
 
-Returns full puzzle payload by ID for frontend rendering.
-
+Returns a single-puzzle summary payload by ID
 **Path params**
 - `puzzle_id` (int): puzzle/word id
 
@@ -198,6 +197,61 @@ Checks submitted answers for the root puzzle word and each sub-word.
 }
 ```
 
+---
+
+### 7) `GET /puzzles/{puzzle_id}/full`
+
+Returns the entire nested puzzle tree in one 
+
+**Path params**
+- `puzzle_id` (int): puzzle/word id
+
+**Example request**
+- `GET https://crossword-project-backend-9q0w.onrender.com/puzzles/1/full`
+
+**Example response (shape)**
+
+```json
+{
+   "puzzle_id": 1,
+   "root": {
+      "id": 1,
+      "text": "CARPET",
+      "answer_length": 6,
+      "metadata": {
+         "commonness": 1,
+         "hint_count": 2
+      },
+      "clues": [
+         { "clue_text": "A floor covering", "tier": 1 }
+      ],
+      "sub_words": [
+         {
+            "number": 1,
+            "sub_word_id": 2,
+            "text": "CAR",
+            "start_offset": 0,
+            "end_offset": 3,
+            "answer_length": 3,
+            "child": {
+               "id": 2,
+               "text": "CAR",
+               "answer_length": 3,
+               "metadata": {
+                  "commonness": 1,
+                  "hint_count": 0
+               },
+               "clues": [
+                  { "clue_text": "Vehicle", "tier": 1 }
+               ],
+               "sub_words": []
+            }
+         }
+      ]
+   }
+}
+```
+
 **Response body**
 
 ```json
@@ -234,7 +288,7 @@ Frontend env example:
 
 Recommended request flow:
 1. `GET /puzzles` to list available puzzles
-2. `GET /puzzles/{id}` to load puzzle data for UI
+2. `GET /puzzles/{id}/full` to load full nested puzzle for UI in one call
 3. `POST /puzzles/{id}/check` when user submits guesses
 
 ## Test
